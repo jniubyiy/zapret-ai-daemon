@@ -1,0 +1,17 @@
+[package]
+name = "zapret-ai-daemon"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "zapret_ai_daemon"
+path = "src/lib.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+pcap = "2.5"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+anyhow = "1"

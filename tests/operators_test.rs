@@ -10,8 +10,11 @@ fn event(target: &str, ttype: TargetType, anomaly: bool, reason: Option<&str>) -
         target_type: ttype,
         dst_port: 443,
         protocol: "tcp".to_string(),
+        l7proto: "tls".to_string(),
+        l7payload: "tls_client_hello".to_string(),
         is_anomaly: anomaly,
         anomaly_reason: reason.map(|r| r.to_string()),
+        dpi_redirect: false,
     }
 }
 
@@ -43,9 +46,22 @@ fn collector_aggregates_groups() {
     assert_eq!(c.group_count(), 2);
 
     let groups = c.groups();
-    // Группа с аномалией первая
-    assert_eq!(groups[0].anomaly_count, 1);
-    assert_eq!(groups[0].stats.timeouts, 1);
+    // Группа с аномалией ищем по источнику: порядок от сортировки при
+    // равных аномалиях не детерминирован (HashMap рандомизит итерацию)
+    let g = groups
+        .into_iter()
+        .find(|g| g.source == "discord-app")
+        .expect("группа discord-app должна быть");
+    assert_eq!(g.anomaly_count, 1);
+    assert_eq!(g.stats.timeouts, 1);
+}
+
+#[test]
+fn classifier_detects_dpi_redirect() {
+    let clf = Classifier::new();
+    let mut e = event("blocked.com", TargetType::Domain, false, None);
+    e.dpi_redirect = true;
+    assert_eq!(clf.classify(&e).unwrap().level, BlockLevel::PayloadDpi);
 }
 
 #[test]

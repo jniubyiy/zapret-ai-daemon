@@ -27,9 +27,15 @@ pub struct TrafficEvent {
     pub target: String,
     pub target_type: TargetType,
     pub dst_port: u16,
-    pub protocol: String, // "tcp" или "udp"
+    pub protocol: String, // "tcp", "udp" или "icmp"
+    /// Имя L7-протокола из опознания либы zapret2 ("tls", "http", "quic", "dns", ...)
+    pub l7proto: String,
+    /// Имя типа L7-пейлоада из либы zapret2 ("tls_client_hello", "http_req", ...)
+    pub l7payload: String,
     pub is_anomaly: bool, // true = таймаут, ретрансмиссия или RST от ТСПУ
     pub anomaly_reason: Option<String>,
+    /// HTTP-ответ выгладит как DPI-редирект блокировки (сигнал из либы zapret2)
+    pub dpi_redirect: bool,
 }
 
 // ---------------------------------------------------------------------------

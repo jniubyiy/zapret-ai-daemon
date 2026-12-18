@@ -17,6 +17,18 @@ impl Classifier {
     pub fn classify(&self, event: &crate::models::TrafficEvent) -> Option<ListAssignment> {
         let (source, kind) = SourceResolver::resolve(&event.target, &event.target_type);
 
+        // DPI-редирект в HTTP-ответе — прямой сигнал блокировки от ТСПУ,
+        // даже если аномалия по трафику ещё не зафиксирована.
+        if event.dpi_redirect {
+            return Some(ListAssignment {
+                target: event.target.clone(),
+                source,
+                kind,
+                level: BlockLevel::PayloadDpi,
+                reason: "dpi-редирект в http-ответе (либа zapret2)".to_string(),
+            });
+        }
+
         if !event.is_anomaly {
             return Some(ListAssignment {
                 target: event.target.clone(),

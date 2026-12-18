@@ -1,6 +1,11 @@
 //! Чтение трафика напрямую из библиотек Linux (libpcap), без шелл-скриптов.
+//! Разбор пакета делаётся библиотеками zapret2 (nfq2): диссекция L3/L4,
+//! опознание L7-протокола и типа пейлоада, извлечение домена из TLS SNI /
+//! HTTP Host. Ручные смещения по байтам не испозуются — всё берётся из
+//! заголовков, которые заполнила либа.
 
 use crate::models::{TargetType, TrafficEvent};
+use crate::zapret;
 use pcap::{Capture, Device};
 use tokio::sync::mpsc;
 use tracing::{debug, error, info};
@@ -19,13 +24,59 @@ pub async fn start_traffic_monitor(iface: &str, tx: mpsc::Sender<TrafficEvent>) 
 
     info!("Перехват трафика запущен на {} через libpcap", iface);
 
+    // Инициализация глобальных парамов либы один раз перед первым пакетом
+    zapret::init();
+    info!("Библиотеки zapret2 инициализированы (диссекция, опознание L7, резолвинг домена)");
+
+    let mut seen = 0usize;
+    let mut nones = 0usize;
     loop {
         match cap.next_packet() {
             Ok(packet) => {
-                if let Some(event) = decode_packet(&packet[..]) {
-                    debug!("Цель трафика: {}", event.target);
+                seen += 1;
+                if seen <= 20 {
+                    debug!("Пакет #{} len={}", seen, packet.len());
+                }
+                // Весь анализ пакета — через библиотеки zapret2
+                if let Some(d) = zapret::dissect_packet(&packet[..]) {
+                    let event = TrafficEvent {
+                        target: d
+                            .host
+                            .clone()
+                            .unwrap_or_else(|| {
+                                d.dst_ip
+                                    .map(|ip| ip.to_string())
+                                    .unwrap_or_else(|| "неопознанная-цель".to_string())
+                            }),
+                        target_type: if d.host.is_some() {
+                            TargetType::Domain
+                        } else {
+                            TargetType::Ip
+                        },
+                        dst_port: d.dst_port.unwrap_or(0),
+                        protocol: d.proto_name.clone(),
+                        l7proto: d.l7proto.clone(),
+                        l7payload: d.l7payload.clone(),
+                        is_anomaly: false,
+                        anomaly_reason: None,
+                        dpi_redirect: d.dpi_redirect,
+                    };
+
+                    debug!(
+                        "Цель трафика: {} | L4 {} | L7 {} | пейлоад {}",
+                        event.target,
+                        d.proto_name,
+                        if d.l7proto.is_empty() { "-" } else { &d.l7proto },
+                        if d.has_payload { "есть" } else { "нет" }
+                    );
+
                     if tx.send(event).await.is_err() {
                         break;
+                    }
+                } else {
+                    nones += 1;
+                    if nones <= 20 {
+                        debug!("Диссекция вернула None, пакет #{}", nones);
                     }
                 }
             }
@@ -34,39 +85,4 @@ pub async fn start_traffic_monitor(iface: &str, tx: mpsc::Sender<TrafficEvent>) 
     }
 
     Ok(())
-}
-
-/// Разбирает пакет в цель и тип аномалии по TCP-флагам.
-fn decode_packet(data: &[u8]) -> Option<TrafficEvent> {
-    if data.len() < 34 {
-        return None;
-    }
-
-    // Ethernet (14) + Ipv4 (20) + TCP/UDP
-    let proto = data[23];
-    if proto != 6 && proto != 17 {
-        return None;
-    }
-
-    let dst_ip = std::net::Ipv4Addr::from([data[30], data[31], data[32], data[33]]);
-    let dst_port = u16::from_be_bytes([data[36], data[37]]);
-
-    let mut is_anomaly = false;
-    let mut reason = None;
-    if proto == 6 && data.len() >= 47 {
-        let flags = data[47];
-        if flags & 0x04 != 0 {
-            is_anomaly = true;
-            reason = Some("RST от ТСПУ".to_string());
-        }
-    }
-
-    Some(TrafficEvent {
-        target: dst_ip.to_string(),
-        target_type: TargetType::Ip,
-        dst_port,
-        protocol: if proto == 6 { "tcp" } else { "udp" }.to_string(),
-        is_anomaly,
-        anomaly_reason: reason,
-    })
 }

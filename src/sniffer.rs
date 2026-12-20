@@ -22,7 +22,14 @@ pub async fn start_traffic_monitor(iface: &str, tx: mpsc::Sender<TrafficEvent>) 
         .snaplen(65535)
         .open()?;
 
-    info!("Перехват трафика запущен на {} через libpcap", iface);
+    // Операторы слушают ВСЕ пакеты от пользователей в интернет:
+    // весь IP-трафик (tcp/udp/icmp), без сужения по портам или протоколам.
+    cap.filter("ip and (tcp or udp or icmp)", true)?;
+
+    info!(
+        "Перехват трафика запущен на {} через libpcap; операторы слушают все пакеты от пользователей в интернет",
+        iface
+    );
 
     // Инициализация глобальных парамов либы один раз перед первым пакетом
     zapret::init();

@@ -2,6 +2,7 @@ use zapret_ai_daemon::db::Database;
 use zapret_ai_daemon::models::TrafficEvent;
 use zapret_ai_daemon::operators::classifier::Classifier;
 use zapret_ai_daemon::operators::collector::{Collector, SourceResolver};
+use zapret_ai_daemon::ports::{PortMonitor, DEFAULT_SAVE_PATH, SAVE_INTERVAL_SECS};
 use zapret_ai_daemon::sniffer;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -13,6 +14,19 @@ async fn main() -> anyhow::Result<()> {
     info!("Запуск трафикового аналитика...");
 
     let db = Database::new("/var/lib/zapret-ai/traffic.db")?;
+
+    // Реестр интернет-портов: хранение списков в RAM, скан /proc/net каждые 30 сек
+    // и автосохранение на второй диск (/mnt/storage/disk1) каждые 5 минут.
+    let ports = PortMonitor::new(DEFAULT_SAVE_PATH);
+    let p_scan = <PortMonitor as std::clone::Clone>::clone(&ports);
+    tokio::spawn(async move { p_scan.scan_loop().await; });
+    let p_save = <PortMonitor as std::clone::Clone>::clone(&ports);
+    tokio::spawn(async move { p_save.save_loop().await; });
+    info!(
+        "Реестр портов запущен в RAM. Автосохранение на второй диск каждые {} сек: {}",
+        SAVE_INTERVAL_SECS,
+        DEFAULT_SAVE_PATH
+    );
 
     // Канал событий реального времени от сниффера к ядру принятия решений
     let (tx, mut rx) = mpsc::channel::<TrafficEvent>(1024);
@@ -43,6 +57,16 @@ async fn main() -> anyhow::Result<()> {
                 );
             }
         }
+    }
+
+    // Грацефул шатдаун: не теряем списки, накопленные в RAM за последние 5 минут.
+    if let Err(e) = ports.save_now() {
+        warn!("Сохранение списков портов при остановке: {}", e);
+    } else {
+        info!(
+            "Списки портов сохранены на второй диск при остановке: {}",
+            DEFAULT_SAVE_PATH
+        );
     }
 
     Ok(())

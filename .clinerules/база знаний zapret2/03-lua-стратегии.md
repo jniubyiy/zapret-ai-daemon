@@ -150,21 +150,42 @@ struct dissect {
 
 ## 7. Стратегии `zapret-antidpi.lua` (55 KB)
 
+Полныый реестр с аргументами — в `05-методы-модификации-трафика.md` раздел 2.
+Здесь краткий лист с аналогами v1.
+
 | Функция | Аналог в nfqws1 | Назначение |
 |---|---|---|
 | `drop` | — | отбросить пакет |
-| `dup` | `--dup` | дублировать пакет |
-| `fake` | `--fake` | подставить блоб вместо/к пейлоаду |
-| `split` | `--split-pos` | разбить пакет на части |
-| `disorder` | `--disorder` | отсылка частей в обратном порядке |
-| `multisplit` | — | многократная сегментация |
-| `multidisorder` | — | многократный десинхронизация-порядок |
+| `send` | `--dup` | дублировать/отправить пакет; `delay=<msec>` — с задержкой |
+| `rst` | `--dpi-desync=rst` | отдать TCP RST; `rstack` — RST,ACK |
+| `pktmod` | `--orig` | модификация текущегго пакета без генерации новых |
+| `fake` | `--fake` | подставить блоб вместо/к пейлоаду; `tls_mod`, `optional` |
+| `multisplit` | `--split-pos` | многократная сегментация по списку позиций |
+| `multidisorder` | `--dpi-desync=multidisorder` | многократный десинхронизация-порядок |
 | `fakedsplit` | — | fake + сплит в одном пакете (одна позиция) |
-| `fakeddisorder` | — | fake + desorder |
-| `hostfakesplit` | — | сплит с привязкой к хосту |
-| `tcpseg` | — | произвольная TCP-сегментация с `seqovl` |
-| `oob` | tpws `--oob` | OOB-байт / urgent pointer |
-| `synhide` | — | скрытие SYN через magic в TCP-опциях |
+| `fakeddisorder` | — | fake + десинхронизация порядка двух сегментов |
+| `hostfakesplit` | `--dpi-desync=hostfakesplit` | сплит с привязкой к хосту и фейк-хостами |
+| `tcpseg` | — | произвольная TCP-сегментация по двум позициям; `seqovl` |
+| `synack` | `--dpi-desync=synack` | подменить SYN-ACK обмен |
+| `synack_split` | `--synack-split` | сплит SYN/ACK; `mode=syn\|synack\|acksyn` |
+| `oob` | tpws `--oob` | OOB-байт / urgent pointer; `byte`, `char`, `urp` |
+| `wsize` | `--wsize` | TCP window size и scale |
+| `wssize` | `--wssize` | то же + принудительный cutoff по пейлоадам |
+| `wssize_fixer` | — | как `wssize` + возврат wsize после cutoff |
+| `syndata` | `--dpi-desync=syndata` | подставить данные в TLS-соединение |
+| `tls_client_hello_clone` | — | клонировать ClientHello с правками SNI |
+| `http_domcase` | `--domcase` | регистр домена в URL |
+| `http_hostcase` | `--hostcase` | написание заголовка Host; `spell=` 4 символа |
+| `http_methodeol` | `--methodeol` | EOL после метода (исползовать последней) |
+| `http_unixeol` | tpws `--unixeol` | все EOL в `\n` |
+| `udplen` | — | изменити длину UDP пейлоада; `increment`, `min`, `max`, `pattern` |
+| `dht_dn` | — | манипуляция DHT/DNS-имён |
+
+Внутренние хелперы (не выываются как стратегии): `send_timer_delayed`,
+`multidisorder_send`, `multidisorder_legacy`, `pos_normalize`, `pos_array_normalize`.
+
+**ФИКС:** функций `split` и `disorder` в актуальном релизе **НЕТ** (раньше этот лист
+их содержал ошибочно). Их роль игzает `multisplit` и `multidisorder`.
 
 ## 8. Стандартные аргументы стратегий
 

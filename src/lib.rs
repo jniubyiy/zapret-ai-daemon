@@ -1,6 +1,7 @@
 //! Библиотечная часть демона: модели, БД и оба оператора анализа трафика.
 
 pub mod db;
+pub mod lists;
 pub mod models;
 pub mod operators;
 pub mod ports;

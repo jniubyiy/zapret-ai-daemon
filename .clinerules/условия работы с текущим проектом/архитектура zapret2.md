@@ -214,13 +214,18 @@ LIBS_SYSTEMD = -lsystemd        # цель `make systemd`
 2. **`--hostlist-auto` — готовый аналог нашей логики `fail_count >= 3`.** В nfqws2 уже есть
    детектор неудач по ретрансмиссиям/таймаутам с автодобавлением домена в лист. Наш демон
    может либо использовать `--hostlist-auto`, либо писать в тот же файл, что использует nfqws2.
-3. **Имена блобов в `applier.rs` должны совпадать с `files/fake/`.** Сейчас используются
+3. **Имена блобов в `applier.rs` должны совпадать с каталогом блобов.** Сейчас используются
    `quic_initial_www_google_com.bin`, `tls_clienthello_www_google_com.bin`,
    `tls_clienthello_max_ru.bin`, `stun.bin`, `ACTIVE_GAME_UDP.bin`.
-   Реально существуют: `quic_initial_www_google_com`, `tls_clienthello_www_google_com`, `stun`.
-   **НЕ существуют**: `tls_clienthello_max_ru.bin` и `ACTIVE_GAME_UDP.bin` — их надо заменить
-   (например на `tls_clienthello_sberbank_ru.bin` / `tls_clienthello_gosuslugi_ru.bin`
-   и `zero_1024.bin`).
+   В гитхабовом `files/fake/` реально существуют: `quic_initial_www_google_com`,
+   `tls_clienthello_www_google_com`, `stun`. **НЕ существуют там**:
+   `tls_clienthello_max_ru.bin` и `ACTIVE_GAME_UDP.bin`.
+   **ФИКС (20.12.2026):** оба эти блоба **есть** в Windows-установке
+   `C:\Zapret\Dev\bin\`, как и много дргих нумерованных/RU слепков
+   (`tls_clienthello_1..18`, `quic_1..7`, `fake_tls_1..8` и т.д.).
+   Значит при генерации конфига надобно яно указывать каталог блобов:
+   гитхабовый `files/fake/` или `Dev\bin`. Полныый список `Dev\bin` (100 файлов) —
+   в `.clinerules\база знаний zapret2\05-методы-модификации-трафика.md` раздел 13.1.
 4. `--lua-init=@lua/zapret-lib.lua` требует абсолютный или корректный относительный путь;
    в `config.default` используется `$ZAPRET_BASE`. У нас захардкожено `@lua/...` —
    нужно `@/opt/zapret2/lua/...`.

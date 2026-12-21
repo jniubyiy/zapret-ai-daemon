@@ -1,4 +1,7 @@
 use zapret_ai_daemon::db::Database;
+use zapret_ai_daemon::lists::{
+    DomainModifierList, IpModifierList, DEFAULT_DOMAIN_LIST_PATH, DEFAULT_IP_LIST_PATH,
+};
 use zapret_ai_daemon::models::TrafficEvent;
 use zapret_ai_daemon::operators::classifier::Classifier;
 use zapret_ai_daemon::operators::collector::{Collector, SourceResolver};
@@ -14,6 +17,24 @@ async fn main() -> anyhow::Result<()> {
     info!("Запуск трафикового аналитика...");
 
     let db = Database::new("/var/lib/zapret-ai/traffic.db")?;
+
+    // Списки воздествия (IP и домены): авто-подтягивание актуальных снапшотов
+    // со второго диска при запуске. Если файлов нет — списки стартуют пустыми.
+    let mut ip_lists = IpModifierList::new();
+    if let Err(e) = ip_lists.load_from(DEFAULT_IP_LIST_PATH) {
+        warn!("Загрузка IP-списка воздествия из {}: {}", DEFAULT_IP_LIST_PATH, e);
+    }
+    let mut domain_lists = DomainModifierList::new();
+    if let Err(e) = domain_lists.load_from(DEFAULT_DOMAIN_LIST_PATH) {
+        warn!("Загрузка домен-списка воздествия из {}: {}", DEFAULT_DOMAIN_LIST_PATH, e);
+    }
+    info!(
+        "Списки воздествия загружены: IP {} записей ({}), домены {} записей ({})",
+        ip_lists.len(),
+        DEFAULT_IP_LIST_PATH,
+        domain_lists.len(),
+        DEFAULT_DOMAIN_LIST_PATH
+    );
 
     // Реестр интернет-портов: хранение списков в RAM, скан /proc/net каждые 30 сек
     // и автосохранение на второй диск (/mnt/storage/disk1) каждые 5 минут.
@@ -57,6 +78,14 @@ async fn main() -> anyhow::Result<()> {
                 );
             }
         }
+    }
+
+    // Списки воздествия сохраняются на диск при остановке.
+    if let Err(e) = ip_lists.save_to(DEFAULT_IP_LIST_PATH) {
+        warn!("Сохранение IP-списка воздествия: {}", e);
+    }
+    if let Err(e) = domain_lists.save_to(DEFAULT_DOMAIN_LIST_PATH) {
+        warn!("Сохранение домен-списка воздествия: {}", e);
     }
 
     // Грацефул шатдаун: не теряем списки, накопленные в RAM за последние 5 минут.

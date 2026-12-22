@@ -22,7 +22,7 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
     info!("Запуск трафикового аналитика...");
 
-    let db = Database::new("/var/lib/zapret-ai/traffic.db")?;
+    let db = Database::new("/run/zapret-ai/traffic.db")?;
 
     // Списки воздествия (IP и домены): авто-подтягивание актуальных снапшотов
     // со второго диска при запуске. Если файлов нет — списки стартуют пустыми.
@@ -76,6 +76,9 @@ async fn main() -> anyhow::Result<()> {
     // Запускаем фоновый перехват трафика на LAN-интерфейсе (eno1).
     // Сниффер прогоняет каждый пакет через движок модификации.
     let eng = engine.clone();
+    let eng_b = engine.clone();
+    let tx2 = tx.clone();
+    tokio::spawn(async move { sniffer::start_traffic_monitor("eno2", tx2, &eng_b).await; });
     tokio::spawn(async move { sniffer::start_traffic_monitor("eno1", tx, &eng).await; });
 
     info!("Система перешла в режим реального времени. Ожидание трафика...");

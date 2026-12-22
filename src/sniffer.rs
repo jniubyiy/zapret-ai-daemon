@@ -5,13 +5,22 @@
 //! заголовков, которые заполнила либа.
 
 use crate::models::{TargetType, TrafficEvent};
+use crate::modification::ModifierEngine;
 use crate::zapret;
 use pcap::{Capture, Device};
 use tokio::sync::mpsc;
 use tracing::{debug, error, info};
 
 /// Запуск перехвата трафика на интерфейсе и отправка целей в канал ядра.
-pub async fn start_traffic_monitor(iface: &str, tx: mpsc::Sender<TrafficEvent>) -> anyhow::Result<()> {
+///
+/// `engine` — движок модификации: до отправки события в канал каждый пакет
+/// прогоняется через списки воздествия (IP и домены), и если вердикт не
+/// `Pass`, изменённые пакеты уходят в сеть через либинговый `rawsend`.
+pub async fn start_traffic_monitor(
+    iface: &str,
+    tx: mpsc::Sender<TrafficEvent>,
+    engine: &ModifierEngine,
+) -> anyhow::Result<()> {
     let device = Device::list()?
         .into_iter()
         .find(|d| d.name == iface)
@@ -46,6 +55,10 @@ pub async fn start_traffic_monitor(iface: &str, tx: mpsc::Sender<TrafficEvent>) 
                 }
                 // Весь анализ пакета — через библиотеки zapret2
                 if let Some(d) = zapret::dissect_packet(&packet[..]) {
+                    // Воздествие на трафик: списки воздествия прогоняются по
+                    // этому же пакету до отправки события в канал ядра.
+                    engine.process(&packet[..], &d);
+
                     let event = TrafficEvent {
                         target: d
                             .host

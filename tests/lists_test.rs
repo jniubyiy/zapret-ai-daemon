@@ -4,10 +4,10 @@ use zapret_ai_daemon::lists::{
     TrafficDir, TrafficModifier,
 };
 
-/// Явная пометка: модификация трафика не реализована — списки декларативны.
+/// Явная пометка: модификация трафика реализована в `modification.rs`.
 #[test]
-fn модификация_явно_не_реализована() {
-    assert!(!MODIFICATION_IMPLEMENTED);
+fn модификация_реализована() {
+    assert!(MODIFICATION_IMPLEMENTED);
 }
 
 #[test]

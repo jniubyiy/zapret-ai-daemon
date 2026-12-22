@@ -93,6 +93,13 @@ pub const TH_PUSH: u8 = 0x08;
 pub const TH_ACK: u8 = 0x10;
 pub const TH_URG: u8 = 0x20;
 
+/// Реплика `struct fake_tls_mod` из nfq2/protocol.h — для функций `TLSMod*`.
+#[repr(C)]
+pub struct FakeTlsMod {
+    pub sni: [c_char; 256],
+    pub mod_: u32,
+}
+
 extern "C" {
     /// Диссекция L3/L4 пакета из сырых байтов (без Ethernet-заголовка).
     pub fn proto_dissect_l3l4(
@@ -199,6 +206,16 @@ pub struct ZapretDissect {
     pub http_code: Option<u16>,
     /// Выглядит ли HTTP-ответ как DPI-редирект блокировки (сигнал ТСПУ)
     pub dpi_redirect: bool,
+    /// Смещение IPv4-заголовка от начала переданного буфера (0, если буфер
+    /// уже начинается с L3). Вычисляется из указателя `dis.ip` либы
+    /// относительно `dis.data_pkt` — ручных смещений нет.
+    pub l3_off: usize,
+    /// Смещение L4-заголовка (TCP/UDP/ICMP) от начала переданного буфера
+    pub l4_off: usize,
+    /// Смещение пейлоада от начала переданного буфера
+    pub payload_off: usize,
+    /// Длина L4 (заголовок + пейлоад) — как `dis.transport_len` либы
+    pub transport_len: usize,
 }
 
 /// Инициализация глобальных парамов либы. Вызывается один раз перед первым
@@ -290,6 +307,27 @@ pub fn dissect_packet(data: &[u8]) -> Option<ZapretDissect> {
         }
     };
 
+    // Смещения берём из указателей либы относительно начала буфера — ручных
+    // смещений по байтам нет. Если указатель меньше начала буфера (либа дала
+    // свой внутренний буфер), смещение считается нулевым.
+    let base = dis.data_pkt;
+    let off_of = |p: *const c_uchar| -> usize {
+        if p.is_null() || base.is_null() || (p as usize) < (base as usize) {
+            0
+        } else {
+            (p as usize) - (base as usize)
+        }
+    };
+    let l3_off = off_of(dis.ip.cast());
+    let l4_off = if !dis.tcp.is_null() {
+        off_of(dis.tcp.cast())
+    } else if !dis.udp.is_null() {
+        off_of(dis.udp.cast())
+    } else {
+        off_of(dis.icmp.cast())
+    };
+    let payload_off = off_of(dis.data_payload);
+
     Some(ZapretDissect {
         proto: dis.proto,
         proto_name: lib_proto_name(dis.proto),
@@ -302,6 +340,10 @@ pub fn dissect_packet(data: &[u8]) -> Option<ZapretDissect> {
         has_payload: !payload.is_empty(),
         http_code,
         dpi_redirect,
+        l3_off,
+        l4_off,
+        payload_off,
+        transport_len: dis.transport_len,
     })
 }
 
@@ -357,4 +399,169 @@ fn lib_proto_name(proto: u8) -> String {
         17 => "udp".to_string(),
         n => format!("proto-{}", n),
     }
+}
+
+// ---------------------------------------------------------------------------
+// FFI к функциям воздествия либы: отправка пакетов и пересчёт контрольных сумм
+// ---------------------------------------------------------------------------
+
+/// Маркер защиты от петли (в zapret2 это `DESYNC_MARK` по умолчанию).
+/// Пакеты, сгенерированные или модифицированные нами, нести его, чтобы
+/// фаервол не возвратил их обратно в движок.
+pub const DESYNC_MARK: u32 = 0x4000_0000;
+
+extern "C" {
+    /// Инциализация подсистемы отправки (создаёт внутренный raw-сокет).
+    /// Вызывается один раз; на не-linux платформах её нет в либе.
+    pub fn rawsend_preinit(bind_fix4: bool, bind_fix6: bool) -> bool;
+
+    /// Отправка L3-пакета (БЕЗ Ethernet-заголовка) в указанный адрес.
+    /// `dst` — формат `struct sockaddr` либы (заполняется `extract_dst`).
+    pub fn rawsend(
+        dst: *const c_void,
+        fwmark: u32,
+        ifout: *const c_char,
+        data: *const c_void,
+        len: usize,
+    ) -> bool;
+
+    /// Извлечение адреса назначения из L3-пакета в формат `struct sockaddr`
+    /// либы. Делает это само, поэтому наш реплика структуры не надобна.
+    pub fn extract_dst(data: *const c_uchar, len: usize, dst: *mut c_void) -> bool;
+
+    /// Пересчёт TCP контрольной суммы (IPv4 или IPv6 — по непустому `ip6hdr`).
+    pub fn tcp_fix_checksum(
+        tcp: *mut TcpHdr,
+        len: usize,
+        ip: *const Ip4Hdr,
+        ip6hdr: *const c_void,
+    );
+
+    /// Пересчёт UDP контрольной суммы.
+    pub fn udp_fix_checksum(
+        udp: *mut UdpHdr,
+        len: usize,
+        ip: *const Ip4Hdr,
+        ip6hdr: *const c_void,
+    );
+
+    /// Пересчёт IPv4 заголовокной суммы.
+    pub fn ip4_fix_checksum(ip: *mut Ip4Hdr);
+
+    /// Разобрать списк TLS-модов (`rnd,rndsni,sni=,dupsid,padencap`) в
+    /// структуру `fake_tls_mod`.
+    pub fn TLSMod_parse_list(modlist: *const c_char, tls_mod: *mut FakeTlsMod) -> bool;
+
+    /// Применить TLS-моды к пейлоаду, записав результат в буфер `fake_tls`.
+    pub fn TLSMod(
+        tls_mod: *const FakeTlsMod,
+        payload: *const c_uchar,
+        payload_len: usize,
+        fake_tls: *mut c_uchar,
+        fake_tls_size: *mut usize,
+        fake_tls_buf_size: usize,
+    ) -> bool;
+}
+
+/// Тест-хелпер: синтетический диссект для проверок модификации без либы.
+/// Даёт только то, что испозует `modification::apply` — протокол и смещения.
+pub fn synth_dissect(proto: u8, l3_off: usize, l4_off: usize, payload_off: usize) -> ZapretDissect {
+    ZapretDissect {
+        proto,
+        proto_name: lib_proto_name(proto),
+        dst_ip: None,
+        dst_port: None,
+        tcp_flags: None,
+        l7proto: String::new(),
+        l7payload: String::new(),
+        host: None,
+        has_payload: false,
+        http_code: None,
+        dpi_redirect: false,
+        l3_off,
+        l4_off,
+        payload_off,
+        transport_len: 0,
+    }
+}
+
+/// Максимальный размер буфера под `struct sockaddr` либы. Либа сама кастит
+/// свой указатель на структуру, поэтому буфер с большим запасом безопасен.
+const SOCKADDR_BUF: usize = 64;
+
+/// Длины заголовков для проверок границ буфера перед правкой полей.
+pub const IP4_HDR_LEN: usize = 20;
+pub const TCP_HDR_LEN: usize = 20;
+pub const UDP_HDR_LEN: usize = 8;
+
+/// Инциализация подсистемы отправки либы (одноразово).
+pub fn init_rawsend() {
+    static ONCE: OnceLock<()> = OnceLock::new();
+    ONCE.get_or_init(|| unsafe {
+        let _ = rawsend_preinit(false, false);
+    });
+}
+
+/// Отправить изменённый L3-пакет (без Ethernet-заголовка) через либу zapret2.
+/// Адрес назначения либа вытаскивает сама из этого же пакета (`extract_dst`).
+/// Возвращает true, если либа приняла пакет к отправке.
+pub fn raw_send_l3(l3: &[u8], fwmark: u32, ifout: Option<&String>) -> bool {
+    if l3.is_empty() {
+        return false;
+    }
+    init_rawsend();
+    let mut sa = unsafe { std::mem::zeroed::<[c_void; SOCKADDR_BUF]>() };
+    let ok = unsafe { extract_dst(l3.as_ptr().cast(), l3.len(), sa.as_mut_ptr().cast()) };
+    if !ok {
+        return false;
+    }
+    // Нулевой указатель интерфейса = «не переределять», как в C.
+    let mut ifc = unsafe { std::mem::zeroed::<*const c_char>() };
+    let mut ifbuf: Vec<c_char> = Vec::new();
+    if let Some(name) = ifout {
+        ifbuf = name.bytes().map(|b| b as c_char).collect();
+        ifbuf.push(0);
+        ifc = ifbuf.as_ptr().cast();
+    }
+    unsafe { rawsend(sa.as_ptr().cast(), fwmark, ifc, l3.as_ptr().cast(), l3.len()) }
+}
+
+/// Пересчитать контрольные суммы L4 (и IPv4 заголовка) для изменённого пакета.
+/// Вызывается после правки полей, когда суммы уже устарели. `l3_off`/`l4_off` —
+/// смещения из `ZapretDissect`, `transport_len` — длина L4.
+///
+/// Либа для TCP/UDP суммы читает адреса из IPv4-заголовка, поэтому даётся
+/// копия этих 20 байт: так нет конфликта мутабл-борроу на L4 и иммутабл на L3.
+pub fn fix_checksums(buf: &mut [u8], proto: u8, l3_off: usize, l4_off: usize, transport_len: usize) {
+    if l3_off + IP4_HDR_LEN > buf.len() {
+        return;
+    }
+    // Нулевой указатель IPv6-заголовка = «это IPv4», как ждёт либа.
+    let no_ip6 = unsafe { std::mem::zeroed::<*const c_void>() };
+
+    let ip_copy: Vec<u8> = buf[l3_off..l3_off + IP4_HDR_LEN].to_vec();
+
+    match proto {
+        6 => {
+            if l4_off + TCP_HDR_LEN <= buf.len() {
+                let tcp = &mut buf[l4_off..l4_off + TCP_HDR_LEN];
+                unsafe {
+                    tcp_fix_checksum(tcp.as_mut_ptr().cast(), transport_len, ip_copy.as_ptr().cast(), no_ip6)
+                };
+            }
+        }
+        17 => {
+            if l4_off + UDP_HDR_LEN <= buf.len() {
+                let udp = &mut buf[l4_off..l4_off + UDP_HDR_LEN];
+                unsafe {
+                    udp_fix_checksum(udp.as_mut_ptr().cast(), transport_len, ip_copy.as_ptr().cast(), no_ip6)
+                };
+            }
+        }
+        _ => {}
+    }
+
+    // IPv4 заголовокная сумма всегда устаревает после правки TTL/id/длин
+    let ip = &mut buf[l3_off..l3_off + IP4_HDR_LEN];
+    unsafe { ip4_fix_checksum(ip.as_mut_ptr().cast()) };
 }

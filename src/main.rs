@@ -2,14 +2,20 @@ use zapret_ai_daemon::db::Database;
 use zapret_ai_daemon::lists::{
     DomainModifierList, IpModifierList, DEFAULT_DOMAIN_LIST_PATH, DEFAULT_IP_LIST_PATH,
 };
+use zapret_ai_daemon::modification::{render_profile, ModifierEngine};
 use zapret_ai_daemon::models::TrafficEvent;
 use zapret_ai_daemon::operators::classifier::Classifier;
 use zapret_ai_daemon::operators::collector::{Collector, SourceResolver};
 use zapret_ai_daemon::ports::{PortMonitor, DEFAULT_SAVE_PATH, SAVE_INTERVAL_SECS};
 use zapret_ai_daemon::sniffer;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
+
+/// Путь на второй диск для сгенерированного профиля nfqws2 из списков
+/// воздествия (конфиг-урвень того же воздествия).
+const PROFILE_PATH: &str = "/mnt/storage/disk1/zapret-ai/nfqws2-modifiers.conf";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -49,11 +55,28 @@ async fn main() -> anyhow::Result<()> {
         DEFAULT_SAVE_PATH
     );
 
+    // Движок модификации трафика: те же списки, что загружены выше, но теперь
+    // они воздествуют на пакеты (правка полей, RST, фрагменты, отправка через
+    // либинговый `rawsend`). Изменения списков видны движку сразу.
+    let engine = Arc::new(ModifierEngine::new(ip_lists, domain_lists));
+
+    // Конфиг-урвень того же воздествия: профиль nfqws2 с `--lua-desync`
+    // инстансами и хостлистами из списков. Пишем его на второй диск, чтобы
+    // движок можно было перевести на ведение списков сам без перезапуска.
+    let profile = render_profile(&engine.ips_list(), &engine.domains_list());
+    if let Err(e) = std::fs::write(PROFILE_PATH, profile.clone()) {
+        warn!("Сохранение профиля nfqws2 в {}: {}", PROFILE_PATH, e);
+    } else {
+        info!("Профиль nfqws2 из списков воздествия сохранин: {} ({} байт)", PROFILE_PATH, profile.len());
+    }
+
     // Канал событий реального времени от сниффера к ядру принятия решений
     let (tx, mut rx) = mpsc::channel::<TrafficEvent>(1024);
 
-    // Запускаем фоновый перехват трафика на LAN-интерфейсе (eno1)
-    tokio::spawn(sniffer::start_traffic_monitor("eno1", tx));
+    // Запускаем фоновый перехват трафика на LAN-интерфейсе (eno1).
+    // Сниффер прогоняет каждый пакет через движок модификации.
+    let eng = engine.clone();
+    tokio::spawn(async move { sniffer::start_traffic_monitor("eno1", tx, &eng).await; });
 
     info!("Система перешла в режим реального времени. Ожидание трафика...");
 
@@ -80,12 +103,10 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    // Списки воздествия сохраняются на диск при остановке.
-    if let Err(e) = ip_lists.save_to(DEFAULT_IP_LIST_PATH) {
-        warn!("Сохранение IP-списка воздествия: {}", e);
-    }
-    if let Err(e) = domain_lists.save_to(DEFAULT_DOMAIN_LIST_PATH) {
-        warn!("Сохранение домен-списка воздествия: {}", e);
+    // Списки воздествия сохраняются на диск при остановке (они живут внутри
+    // движка модификации).
+    if let Err(e) = engine.save_lists(DEFAULT_IP_LIST_PATH, DEFAULT_DOMAIN_LIST_PATH) {
+        warn!("Сохранение списков воздествия при остановке: {}", e);
     }
 
     // Грацефул шатдаун: не теряем списки, накопленные в RAM за последние 5 минут.

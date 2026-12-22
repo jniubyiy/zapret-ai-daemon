@@ -165,10 +165,25 @@ extern "C" {
     pub fn IsHttpReply(data: *const c_uchar, len: COsSizeT) -> bool;
 
     /// HTTP-код ответа (0, если не HTTP-ответ).
-    pub fn HttpReplyCode(data: *const c_uchar, len: COsSizeT) -> c_int;
+    ///
+    /// Сигнатура либы (`nfq2/protocol.h:107`): `int HttpReplyCode(const
+    /// uint8_t *data)` — ОДИН аргумент, длины у неё нет.
+    pub fn HttpReplyCode(data: *const c_uchar) -> c_int;
 
     /// Выглядит ли HTTP-ответ как DPI-редирект блокировки (сигнал ТСПУ).
-    pub fn HttpReplyLooksLikeDPIRedirect(data: *const c_uchar, len: COsSizeT) -> bool;
+    ///
+    /// Сигнатура либы (`nfq2/protocol.h:109`):
+    /// `bool HttpReplyLooksLikeDPIRedirect(const uint8_t *data, size_t len,
+    /// const char *host, bool host_is_ip)`. Хост обязателен как аргумент:
+    /// внутри либа делает `if (!host || !*host || !IsHttpReply(...)) return
+    /// false;` и разименует его по указателю, так что вызов с пропущенным
+    /// третьим аргументом читает мусорный указатель и падает сегфолтом.
+    pub fn HttpReplyLooksLikeDPIRedirect(
+        data: *const c_uchar,
+        len: COsSizeT,
+        host: *const c_char,
+        host_is_ip: bool,
+    ) -> bool;
 
     /// Имя L4-протокола из кода либы (`proto_name`).
     pub fn proto_name(proto: c_uchar) -> *const c_char;
@@ -278,25 +293,18 @@ pub fn dissect_packet(data: &[u8]) -> Option<ZapretDissect> {
     // L7-протокол и тип пейлоада — по функциям опознания либы
     let (l7proto, l7payload) = recognize_l7(payload);
 
-    // HTTP-ответ: код и признак DPI-редиректа блокировки — тоже из либы
-    let mut http_code = None;
-    let mut dpi_redirect = false;
-    if !payload.is_empty() && unsafe { IsHttpReply(payload.as_ptr().cast(), payload.len()) } {
-        let code = unsafe { HttpReplyCode(payload.as_ptr().cast(), payload.len()) };
-        if code > 0 {
-            http_code = Some(code as u16);
-        }
-        dpi_redirect = unsafe { HttpReplyLooksLikeDPIRedirect(payload.as_ptr().cast(), payload.len()) };
-    }
-
-    // Домен из пейлоада (TLS SNI или HTTP Host)
+    // Домен из пейлоада (TLS SNI или HTTP Host). Вычисляется ДО проверки
+    // DPI-редиректа, потому что либа-функция HttpReplyLooksLikeDPIRedirect
+    // принимает хост своим третьим аргументом и разименует его по указателю.
+    // Буфер держится отдельно от String, чтобы указатель оставался валидным
+    // на время вызова либы.
+    let mut host_buf = [0 as c_char; 256];
     let host = if payload.is_empty() {
         None
     } else {
-        let mut buf = [0 as c_char; 256];
-        let got = unsafe { zapret_extract_host(payload.as_ptr().cast(), payload.len(), buf.as_mut_ptr(), 256) };
+        let got = unsafe { zapret_extract_host(payload.as_ptr().cast(), payload.len(), host_buf.as_mut_ptr(), 256) };
         if got > 0 {
-            let s = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()).to_string_lossy() };
+            let s = unsafe { std::ffi::CStr::from_ptr(host_buf.as_ptr()).to_string_lossy() };
             if !s.is_empty() {
                 Some(s.to_string())
             } else {
@@ -306,6 +314,39 @@ pub fn dissect_packet(data: &[u8]) -> Option<ZapretDissect> {
             None
         }
     };
+
+    // HTTP-ответ: код и признак DPI-редиректа блокировки — тоже из либы
+    let mut http_code = None;
+    let mut dpi_redirect = false;
+    if !payload.is_empty() && unsafe { IsHttpReply(payload.as_ptr().cast(), payload.len()) } {
+        let code = unsafe { HttpReplyCode(payload.as_ptr().cast()) };
+        if code > 0 {
+            http_code = Some(code as u16);
+        }
+        // Все четыре аргумента сигнатуры либы обязательны. Хост передаётся
+        // тем же буфером, что и для извлечения домена; если домена нет,
+        // указатель смотрит на буфер с нулевым байтом и либа вернёт false.
+        let host_is_ip = match &host {
+            Some(h) => h.chars().all(|c| {
+                c.is_ascii_digit()
+                    || c == '.'
+                    || c == ':'
+                    || c == 'x'
+                    || c == 'X'
+                    || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F')
+            }),
+            None => false,
+        };
+        dpi_redirect = unsafe {
+            HttpReplyLooksLikeDPIRedirect(
+                payload.as_ptr().cast(),
+                payload.len(),
+                host_buf.as_ptr().cast(),
+                host_is_ip,
+            )
+        };
+    }
 
     // Смещения берём из указателей либы относительно начала буфера — ручных
     // смещений по байтам нет. Если указатель меньше начала буфера (либа дала

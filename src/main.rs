@@ -78,8 +78,18 @@ async fn main() -> anyhow::Result<()> {
     let eng = engine.clone();
     let eng_b = engine.clone();
     let tx2 = tx.clone();
-    tokio::spawn(async move { sniffer::start_traffic_monitor("eno2", tx2, &eng_b).await; });
-    tokio::spawn(async move { sniffer::start_traffic_monitor("eno1", tx, &eng).await; });
+    // Ошибку спавна не глотаем: если либа/интерфейс не дался, демон иначе
+    // молчно выходиз цикл (канал закрывается) и это не видно в лог.
+    tokio::spawn(async move {
+        if let Err(e) = sniffer::start_traffic_monitor("eno2", tx2, &eng_b).await {
+            warn!("Сниффер eno2 не запущен или упал: {}", e);
+        }
+    });
+    tokio::spawn(async move {
+        if let Err(e) = sniffer::start_traffic_monitor("eno1", tx, &eng).await {
+            warn!("Сниффер eno1 не запущен или упал: {}", e);
+        }
+    });
 
     info!("Система перешла в режим реального времени. Ожидание трафика...");
 

@@ -142,9 +142,9 @@ fn event_from(d: &zapret::ZapretDissect) -> TrafficEvent {
 fn pipeline_fills_both_lists() {
     zapret::init();
 
-    let db_path = "/tmp/pipeline_test.db";
-    let _ = std::fs::remove_file(db_path);
-    let db = Database::new(db_path).expect("БД должна открыватся");
+    let db_path = std::env::temp_dir().join(format!("pipeline_test_{}_{}.db", std::process::id(), "pipeline_fills_both_lists"));
+    let _ = std::fs::remove_file(&db_path);
+    let db = Database::new(&db_path.to_str().unwrap()).expect("БД должна открыватся");
     let mut collector = Collector::new();
     let classifier = Classifier::new();
 

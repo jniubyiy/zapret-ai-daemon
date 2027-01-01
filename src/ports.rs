@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 /// Путь по умолчанию на втором диске сервера (md0 -> /mnt/storage/disk1).
 /// Это не системный диск — именно туда списки пишутся каждые `SAVE_INTERVAL_SECS`.
@@ -139,7 +139,10 @@ impl PortRegistry {
         if let Some(e) = self.entries.get_mut(&(proto, port)) {
             e.role = Some(PortRole::Main);
         }
-        info!(
+        // Печатание убрано в info!: ensure_roles вызывается кажые 30 сек и
+        // переставляет роль заново, топя лог одной и той же строкой. Сводку о
+        // текущих ролях печатает scan_loop — только при их изменении.
+        debug!(
             "Осиновной порт помечен: {}:{} (интернет извне будет подведён к нему)",
             proto.as_str(),
             port
@@ -166,7 +169,9 @@ impl PortRegistry {
                 role: Some(PortRole::Secondary),
             },
         );
-        info!(
+        // См. коментарий в mark_main: печатание убранны в debug!, сводку о
+        // ролях печатает scan_loop только при изменении.
+        debug!(
             "Вторичный порт помечен: tcp:{} (пользователи будут выходить в интернет через него)",
             port
         );
@@ -415,6 +420,10 @@ impl PortMonitor {
     /// Фоновая задача скана: обновлять списки задействованных портов каждые 30 сек
     /// и держать помечку основного (задействованный) и вторичного (свободный) порта.
     pub async fn scan_loop(&self) {
+        // Печатать роли портов только при их ИЗМЕНЕНИИ, а не на кажом скане:
+        // иначе одни и те же две строки топят лог каждые 30 секунд.
+        let mut last_main: Option<(PortProto, u16)> = None;
+        let mut last_sec: Option<u16> = None;
         loop {
             {
                 let mut reg = self.reg.lock().unwrap();
@@ -422,15 +431,23 @@ impl PortMonitor {
                     warn!("Скан портов: {}", e);
                 }
                 reg.ensure_roles();
-                if let Some((proto, port)) = reg.main_port() {
-                    info!(
-                        "Осиновной порт: {}:{}",
-                        proto.as_str(),
-                        port
-                    );
+                let cur_main = reg.main_port();
+                let cur_sec = reg.secondary_port();
+                if cur_main != last_main {
+                    if let Some((proto, port)) = cur_main {
+                        info!(
+                            "Осиновной порт: {}:{}",
+                            proto.as_str(),
+                            port
+                        );
+                    }
+                    last_main = cur_main;
                 }
-                if let Some(port) = reg.secondary_port() {
-                    info!("Вторичный порт: tcp:{}", port);
+                if cur_sec != last_sec {
+                    if let Some(port) = cur_sec {
+                        info!("Вторичный порт: tcp:{}", port);
+                    }
+                    last_sec = cur_sec;
                 }
             }
             tokio::time::sleep(Duration::from_secs(30)).await;

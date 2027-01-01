@@ -1,0 +1,18 @@
+[Unit]
+Description=Offload фоновых записей на /mnt/storage/disk1 (фолбек на системный диск)
+Documentation=man:offload-mounts.sh(8)
+# Без After на монт-юніт: скрипт сам перевіряе доступність диска,
+# щоб при выключеному дисці юніт не висів і не блокув старт служб.
+Before=systemd-journald.service smartmontools.service apache2.service exim4.service smbd.service
+ConditionACPower=true
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/offload-mounts.sh auto
+Nice=10
+IOSchedulingClass=best-effort
+
+# фолбек має працювати і без диска, потому не ставімо RequiresMountsFor
+
+[Install]
+WantedBy=multi-user.target

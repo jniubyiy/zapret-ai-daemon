@@ -2,7 +2,7 @@ use zapret_ai_daemon::db::Database;
 use zapret_ai_daemon::lists::{
     DomainModifierList, IpModifierList, DEFAULT_DOMAIN_LIST_PATH, DEFAULT_IP_LIST_PATH,
 };
-use zapret_ai_daemon::modification::{render_profile, ModifierEngine};
+use zapret_ai_daemon::modification::{render_profile, ModifierEngine, SAVE_INTERVAL};
 use zapret_ai_daemon::models::TrafficEvent;
 use zapret_ai_daemon::operators::classifier::Classifier;
 use zapret_ai_daemon::operators::collector::{Collector, SourceResolver};
@@ -60,6 +60,22 @@ async fn main() -> anyhow::Result<()> {
     // либинговый `rawsend`). Изменения списков видны движку сразу.
     let engine = Arc::new(ModifierEngine::new(ip_lists, domain_lists));
 
+    // Автосохранение списков воздествия на второй диск каждые 5 минут — по
+    // аналогии с реестром портов. Финальный сейв при шатдауне остаётся ниже
+    // как дополнительный шанс не потеряеть данные за последние 5 минут.
+    {
+        let e_save = engine.clone();
+        tokio::spawn(async move {
+            e_save.save_loop(DEFAULT_IP_LIST_PATH, DEFAULT_DOMAIN_LIST_PATH).await;
+        });
+        info!(
+            "Автосохранение списков воздествия запущено (интервал {} с): {} и {}",
+            SAVE_INTERVAL.as_secs(),
+            DEFAULT_IP_LIST_PATH,
+            DEFAULT_DOMAIN_LIST_PATH
+        );
+    }
+
     // Конфиг-урвень того же воздествия: профиль nfqws2 с `--lua-desync`
     // инстансами и хостлистами из списков. Пишем его на второй диск, чтобы
     // движок можно было перевести на ведение списков сам без перезапуска.
@@ -98,14 +114,14 @@ async fn main() -> anyhow::Result<()> {
     // Оператор 2 — распределение по спискам уровней блокировки
     let classifier = Classifier::new();
 
-    // Консольное наблюдение: каждые 5 секунд печатаем сводку работы
+    // Консольное наблюдение: каждые 60 секунд печатаем сводку работы
     loop {
         tokio::select! {
             event = rx.recv() => {
                 let Some(event) = event else { break };
                 process_event(&db, &mut collector, &classifier, &event);
             }
-            _ = tokio::time::sleep(Duration::from_secs(5)) => {
+            _ = tokio::time::sleep(Duration::from_secs(60)) => {
                 warn!(
                     "Наблюдение: событий {} | групп источников {} | непустых списков {}",
                     collector.total_events(),
@@ -152,13 +168,17 @@ fn process_event(
 
     // Оператор 2
     if let Some(assignment) = classifier.classify(event) {
-        info!(
-            "Событие: {} ({}) -> источник {} | списк {}",
-            event.target,
-            event.target_type.as_str(),
-            source,
-            assignment.level.as_str()
-        );
+        // Печатать только НЕчистые списки. Чистых событий на аплинке миллионы
+        // и они топят лог, неся полезной инфы — сводка уже есть в Наблюдении.
+        if assignment.level.as_str() != "clean" {
+            info!(
+                "Событие: {} ({}) -> источник {} | списк {}",
+                event.target,
+                event.target_type.as_str(),
+                source,
+                assignment.level.as_str()
+            );
+        }
         let _ = db.assign_target(&assignment);
     }
 }

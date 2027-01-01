@@ -25,6 +25,7 @@ use crate::zapret::{
 };
 use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tracing::{debug, warn};
 
 // ---------------------------------------------------------------------------
@@ -68,6 +69,10 @@ pub const DEFAULT_BLOB_DIR: &str = "/opt/zapret2/files/fake";
 
 /// Запас буфера под результат `TLSMod` (либа может добовлять экстеншены).
 const TLS_MOD_BUF: usize = 4096;
+
+/// Период автосохранения списков воздествия на второй диск: 5 минут (300 сек).
+/// Тот же перыод, что у реестра портов (`ports::SAVE_INTERVAL_SECS`).
+pub const SAVE_INTERVAL: Duration = Duration::from_secs(300);
 
 // ---------------------------------------------------------------------------
 // Вердикт и результат воздествия
@@ -950,6 +955,32 @@ impl ModifierEngine {
     pub fn save_lists(&self, ip_path: &str, domain_path: &str) -> anyhow::Result<()> {
         self.ips.lock().unwrap().save_to(ip_path)?;
         self.domains.lock().unwrap().save_to(domain_path)
+    }
+
+    /// Фоновая задача автосохранения: писать оба списка воздествия на второй
+    /// диск каждые `SAVE_INTERVAL` секунд (аналогия `PortMonitor::save_loop`).
+    pub async fn save_loop(&self, ip_path: &str, domain_path: &str) {
+        self.save_loop_every(SAVE_INTERVAL, ip_path, domain_path).await
+    }
+
+    /// Тот же цикл автосохранения с явным перыодом. Интервал вынесен в
+    /// параметр, чтобы тест мог прогнать цикл без реального ожидания 300 сек
+    /// (фичя `test-util` у токдио для `time::pause` в этом проекте не включена).
+    ///
+    /// Ошибка записи не роняет цикл — демон не должен падать из-за недоступного
+    /// диска; каждая итерация пишется в лог как `warn!`.
+    pub async fn save_loop_every(&self, interval: Duration, ip_path: &str, domain_path: &str) {
+        loop {
+            tokio::time::sleep(interval).await;
+            match self.save_lists(ip_path, domain_path) {
+                Ok(()) => debug!(
+                    "Списки воздествия автосохранены: {} и {}",
+                    ip_path,
+                    domain_path
+                ),
+                Err(e) => warn!("Сохранение списков воздествия: {}", e),
+            }
+        }
     }
 
     /// Снатоки воздествия.

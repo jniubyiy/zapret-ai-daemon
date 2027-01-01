@@ -1,0 +1,10 @@
+[Unit]
+Description=Запуск монітора offload-диска кожді 60 секунд
+
+[Timer]
+OnUnitSec=60
+AccuracySec=10
+RemainAfterExit=yes
+
+[Install]
+WantedBy=timers.target

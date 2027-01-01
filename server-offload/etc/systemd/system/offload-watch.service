@@ -1,0 +1,8 @@
+[Unit]
+Description=Монітор стану offload-диска (перемонтуе бінды при змені доступності)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/offload-mounts.sh auto
+Nice=19
+IOSchedulingClass=idle

@@ -13,9 +13,11 @@ fn main() {
         return;
     }
 
-    println!("линк-аргс=-L/opt/zapret2/lib");
-    println!("линк-аргс=-lzapret2a");
-    println!("линк-аргс=-lluajit-5.1");
-    println!("линк-аргс=-lm");
-    println!("линк-аргс=-lz");
+    // Поряток важен для статических либ: сама либа идёт раньше её зависимостей.
+    println!("cargo:rustc-link-search=native=/opt/zapret2/lib");
+    println!("cargo:rustc-link-lib=static=zapret2a");
+    println!("cargo:rustc-link-lib=mnl");
+    println!("cargo:rustc-link-lib=luajit-5.1");
+    println!("cargo:rustc-link-lib=m");
+    println!("cargo:rustc-link-lib=z");
 }

@@ -14,6 +14,7 @@ fn main() {
     }
 
     // Поряток важен для статических либ: сама либа идёт раньше её зависимостей.
+    eprintln!("build.rs: линкуем zapret2 из /opt/zapret2/lib");
     println!("cargo:rustc-link-search=native=/opt/zapret2/lib");
     println!("cargo:rustc-link-lib=static=zapret2a");
     println!("cargo:rustc-link-lib=mnl");

@@ -28,6 +28,8 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         conn.execute_batch(
             "
+            PRAGMA busy_timeout = 5000;
+            PRAGMA journal_mode = WAL;
             PRAGMA foreign_keys = ON;
 
             CREATE TABLE IF NOT EXISTS source_groups (

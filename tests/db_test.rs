@@ -7,6 +7,10 @@ use zapret_ai_daemon::models::{BlockLevel, ListAssignment, SourceKind, TargetTyp
 fn temp_db(name: &str) -> Database {
     let path = std::env::temp_dir().join(format!("traffic_test_{}_{}.db", std::process::id(), name));
     let _ = std::fs::remove_file(&path);
+    let wal = format!("{}-wal", path.to_str().unwrap());
+    let shm = format!("{}-shm", path.to_str().unwrap());
+    let _ = std::fs::remove_file(&wal);
+    let _ = std::fs::remove_file(&shm);
     Database::new(&path.to_str().unwrap()).unwrap()
 }
 
@@ -48,4 +52,44 @@ fn list_assignment_replaces_level() {
 
     assert_eq!(db.get_targets_by_level(BlockLevel::Reset).unwrap().len(), 0);
     assert_eq!(db.get_targets_by_level(BlockLevel::Throttle).unwrap(), vec!["x.com"]);
+}
+
+#[test]
+#[serial]
+fn pragmas_applied() {
+    let db = temp_db("pragmas_applied");
+    let conn = rusqlite::Connection::open(db.path()).unwrap();
+    let busy: i64 = conn
+        .query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0))
+        .unwrap();
+    let journal: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))
+        .unwrap();
+    assert_eq!(busy, 5000);
+    assert_eq!(journal.to_lowercase(), "wal");
+}
+
+#[test]
+#[serial]
+fn busy_timeout_waits() {
+    let db = temp_db("busy_timeout_waits");
+    let conn2 = rusqlite::Connection::open(db.path()).unwrap();
+    conn2
+        .execute_batch(
+            "BEGIN IMMEDIATE; INSERT INTO source_groups (name, kind) VALUES ('hold', 'app');",
+        )
+        .unwrap();
+
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        conn2.execute_batch("COMMIT").unwrap();
+    });
+
+    let gid = db.upsert_source_group("waited", SourceKind::App).unwrap();
+    assert!(gid > 0);
+    let count: i64 = rusqlite::Connection::open(db.path())
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM source_groups", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 2);
 }

@@ -10,6 +10,9 @@ use zapret_ai_daemon::ports::{PortMonitor, DEFAULT_SAVE_PATH, SAVE_INTERVAL_SECS
 use zapret_ai_daemon::sniffer;
 use std::sync::Arc;
 use std::time::Duration;
+// Сигналы есть только на юниксах; на винде ветки с сигналов просто нет.
+#[cfg(unix)]
+use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
@@ -114,7 +117,39 @@ async fn main() -> anyhow::Result<()> {
     // Оператор 2 — распределение по спискам уровней блокировки
     let classifier = Classifier::new();
 
-    // Консольное наблюдение: каждые 60 секунд печатаем сводку работы
+    // Консольное наблюдение: каждые 60 секунд печатаем сводку работы.
+    // На юниксах к этому добавлены ветки SIGTERM/SIGINT — по ним выходим
+    // из цикла и падаем в шатдаун-блок ниже (сохранение списков и портов).
+    #[cfg(unix)]
+    {
+        let mut sigterm = signal(SignalKind::terminate())?;
+        let mut sigint = signal(SignalKind::interrupt())?;
+        loop {
+            tokio::select! {
+                event = rx.recv() => {
+                    let Some(event) = event else { break };
+                    process_event(&db, &mut collector, &classifier, &event);
+                }
+                _ = sigterm.recv() => {
+                    info!("Получен SIGTERM, завершаем работу...");
+                    break;
+                }
+                _ = sigint.recv() => {
+                    info!("Получен SIGINT, завершаем работу...");
+                    break;
+                }
+                _ = tokio::time::sleep(Duration::from_secs(60)) => {
+                    warn!(
+                        "Наблюдение: событий {} | групп источников {} | непустых списков {}",
+                        collector.total_events(),
+                        collector.group_count(),
+                        db.list_level_count()?
+                    );
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
     loop {
         tokio::select! {
             event = rx.recv() => {

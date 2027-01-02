@@ -33,7 +33,7 @@ echo "timeout: $TIMEOUT сек; репозиторий: $REPO_DIR; бинарн�
 echo "каталог рантайма: $RUN_DIR; лог: $LOG_FILE; режим: $( [ "$DRY" = 1 ] && echo dry-run || echo боевой )"
 
 MKDIR_CMD="mkdir -p '$RUN_DIR' && chown ad:ad '$RUN_DIR' && chmod 755 '$RUN_DIR'"
-RUN_CMD="cd '$REPO_DIR' && timeout -k 5 '$TIMEOUT' '$BIN'"
+RUN_CMD="cd '$REPO_DIR' && timeout -k 5 $TIMEOUT '$BIN'"
 TEED_CMD="$RUN_CMD 2>&1 | tee -a '$LOG_FILE'"
 
 if [ ! -x "$BIN" ]; then

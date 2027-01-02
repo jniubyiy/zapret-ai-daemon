@@ -8,6 +8,8 @@ use crate::models::{TargetType, TrafficEvent};
 use crate::modification::ModifierEngine;
 use crate::zapret;
 use pcap::{Capture, Device};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info};
 
@@ -16,10 +18,14 @@ use tracing::{debug, error, info};
 /// `engine` — движок модификации: до отправки события в канал каждый пакет
 /// прогоняется через списки воздествия (IP и домены), и если вердикт не
 /// `Pass`, изменённые пакеты уходят в сеть через либинговый `rawsend`.
+///
+/// `cancel` — флаг отмены: при `true` сниффер завершается не позднее одного
+/// pcap-таймаута (500 мс), чтобы шатдаун не висел на блокирующем `next_packet`.
 pub async fn start_traffic_monitor(
     iface: &str,
     tx: mpsc::Sender<TrafficEvent>,
     engine: &ModifierEngine,
+    cancel: Arc<AtomicBool>,
 ) -> anyhow::Result<()> {
     let device = Device::list()?
         .into_iter()
@@ -29,6 +35,7 @@ pub async fn start_traffic_monitor(
     let mut cap = Capture::from_device(device)?
         .promisc(true)
         .snaplen(65535)
+        .timeout(500)
         .open()?;
 
     // Операторы слушают ВСЕ пакеты от пользователей в интернет:
@@ -47,6 +54,10 @@ pub async fn start_traffic_monitor(
     let mut seen = 0usize;
     let mut nones = 0usize;
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            info!("Сниффер {}: получена отмена, завершаемся", iface);
+            break;
+        }
         match cap.next_packet() {
             Ok(packet) => {
                 seen += 1;
@@ -100,6 +111,7 @@ pub async fn start_traffic_monitor(
                     }
                 }
             }
+            Err(pcap::Error::TimeoutExpired) => continue,
             Err(e) => error!("Ошибка чтения пакета: {}", e),
         }
     }

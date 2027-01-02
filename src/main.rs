@@ -8,6 +8,10 @@ use zapret_ai_daemon::operators::classifier::Classifier;
 use zapret_ai_daemon::operators::collector::{Collector, SourceResolver};
 use zapret_ai_daemon::ports::{PortMonitor, DEFAULT_SAVE_PATH, SAVE_INTERVAL_SECS};
 use zapret_ai_daemon::sniffer;
+use std::sync::atomic::AtomicBool;
+// Ordering нужен только там, где ставится флаг отмены (сигнальные ветки).
+#[cfg(unix)]
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 // Сигналы есть только на юниксах; на винде ветки с сигналов просто нет.
@@ -97,15 +101,21 @@ async fn main() -> anyhow::Result<()> {
     let eng = engine.clone();
     let eng_b = engine.clone();
     let tx2 = tx.clone();
+    // Флаг отмены снифферов: ставится в сигнальных ветках, чтобы те не висели
+    // на блокирующем `next_packet()` и вышли не позднее одного pcap-таймаута.
+    let cancel = Arc::new(AtomicBool::new(false));
     // Ошибку спавна не глотаем: если либа/интерфейс не дался, демон иначе
     // молчно выходиз цикл (канал закрывается) и это не видно в лог.
-    tokio::spawn(async move {
-        if let Err(e) = sniffer::start_traffic_monitor("eno2", tx2, &eng_b).await {
+    // JoinHandle сохраниаем — их ждём при шатдауне с таймаутом.
+    let cancel2 = cancel.clone();
+    let sniff2 = tokio::spawn(async move {
+        if let Err(e) = sniffer::start_traffic_monitor("eno2", tx2, &eng_b, cancel2).await {
             warn!("Сниффер eno2 не запущен или упал: {}", e);
         }
     });
-    tokio::spawn(async move {
-        if let Err(e) = sniffer::start_traffic_monitor("eno1", tx, &eng).await {
+    let cancel1 = cancel.clone();
+    let sniff1 = tokio::spawn(async move {
+        if let Err(e) = sniffer::start_traffic_monitor("eno1", tx, &eng, cancel1).await {
             warn!("Сниффер eno1 не запущен или упал: {}", e);
         }
     });
@@ -132,10 +142,12 @@ async fn main() -> anyhow::Result<()> {
                 }
                 _ = sigterm.recv() => {
                     info!("Получен SIGTERM, завершаем работу...");
+                    cancel.store(true, Ordering::Relaxed);
                     break;
                 }
                 _ = sigint.recv() => {
                     info!("Получен SIGINT, завершаем работу...");
+                    cancel.store(true, Ordering::Relaxed);
                     break;
                 }
                 _ = tokio::time::sleep(Duration::from_secs(60)) => {
@@ -164,6 +176,27 @@ async fn main() -> anyhow::Result<()> {
                     db.list_level_count()?
                 );
             }
+        }
+    }
+
+    // Graceful drain: события, уже лежащие в буфере канала, обрабатываем,
+    // чтобы не потеряеть их при остановке. Таймаут 5 с — страховка от висения.
+    let drain = async {
+        while let Some(event) = rx.recv().await {
+            process_event(&db, &mut collector, &classifier, &event);
+        }
+    };
+    if tokio::time::timeout(Duration::from_secs(5), drain).await.is_err() {
+        warn!("Шатдаун: таймаут дренажа событий — часть событий могла быть потеряна");
+    }
+
+    // Ждём снифферы с таймаутом (страховка; к этому моменту они уже вышли по
+    // флагу отмены или по закрытию канала).
+    for (name, h) in [("eno2", sniff2), ("eno1", sniff1)] {
+        match tokio::time::timeout(Duration::from_secs(2), h).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => warn!("Шатдаун: сниффер {} завершился с ошибкой: {}", name, e),
+            Err(_) => warn!("Шатдаун: сниффер {} не завершился вовремя", name),
         }
     }
 

@@ -10,8 +10,15 @@
 #   ZAPRET_AI_LOG_FILE   лог (дефолт $RUN_DIR/daemon.log)
 #   DRY_RUN=1 или --dry-run — печатать команды, не выполняя их; root не требует.
 #
-# Лог идёт в tee -a "$LOG_FILE" и на консоль. Код возврата — от su/timeout
-# (через PIPESTATUS[0]), не от tee. Никаких sudo, никакого chown -R после выхода.
+# Лог идёт в tee -a "$LOG_FILE" и на консоль.
+#
+# Код возврата — код timeout (124 при таймауте, 137 при kill-after, иное — код
+# демона). Двухслойная причина старого бага:
+#   1) снаружи берлся PIPESTATUS[0], а это код echo (всегда 0), а не код su;
+#   2) внутри su -c шелл пользователя (sh/dash) не имеет pipefail, поэтому
+#      пайп "timeout ... | tee" возвращал код tee (0).
+# Фикс: внутри явный bash -c с set -o pipefail, снаружи берётся PIPESTATUS[1].
+# Никаких sudo, никакого chown -R после выхода.
 
 set -u
 
@@ -33,8 +40,27 @@ echo "timeout: $TIMEOUT сек; репозиторий: $REPO_DIR; бинарн�
 echo "каталог рантайма: $RUN_DIR; лог: $LOG_FILE; режим: $( [ "$DRY" = 1 ] && echo dry-run || echo боевой )"
 
 MKDIR_CMD="mkdir -p '$RUN_DIR' && chown ad:ad '$RUN_DIR' && chmod 755 '$RUN_DIR'"
+INNER="set -o pipefail; cd '$REPO_DIR' && timeout -k 5 $TIMEOUT '$BIN' 2>&1 | tee -a '$LOG_FILE'"
 RUN_CMD="cd '$REPO_DIR' && timeout -k 5 $TIMEOUT '$BIN'"
-TEED_CMD="$RUN_CMD 2>&1 | tee -a '$LOG_FILE'"
+TEED_CMD="bash -c \"$INNER\""
+
+# Хвост лога без tail (на сервере его нет): последние N строк через wc + sed.
+log_tail() {
+  n="$1"
+  f="$2"
+  if [ ! -f "$f" ]; then
+    echo "(лога $f нет)"
+    return
+  fi
+  total=$(wc -l < "$f")
+  if [ "$total" = 0 ]; then
+    echo "(лог $f пустой)"
+    return
+  fi
+  start=$(( total - n + 1 ))
+  [ "$start" -lt 1 ] && start=1
+  sed -n "${start},${total}p" "$f"
+}
 
 if [ ! -x "$BIN" ]; then
   echo "ошибка: бинарник не найден или не исполняем: $BIN" >&2
@@ -67,8 +93,22 @@ echo "ок $RUN_DIR готов (владелец ad:ad, права 755)"
 
 echo "=== 4. Запуск демона под root ==="
 echo "$SU_PASS" | su -c "$TEED_CMD"
-RC=${PIPESTATUS[0]}
+RC=${PIPESTATUS[1]}
 
 echo "=== 5. Сводка ==="
 echo "timeout: $TIMEOUT сек; код возврата: $RC; лог: $LOG_FILE"
+case "$RC" in
+  124) echo "демон остановлен по таймауту (код 124)" ;;
+  137) echo "демон убит по kill-after (код 137)" ;;
+  0)
+    echo "демон завершился сам (код 0) до истечения таймаута"
+    echo "--- последние строки лога ---"
+    log_tail 10 "$LOG_FILE"
+    ;;
+  *)
+    echo "демон завершился с кодом $RC"
+    echo "--- последние строки лога ---"
+    log_tail 10 "$LOG_FILE"
+    ;;
+esac
 exit "$RC"

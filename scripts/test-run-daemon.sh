@@ -62,6 +62,38 @@ rc=$?
 if [ "$rc" != 0 ]; then ok "код ненулевой без бинарника"; else bad "код ненулевой без бинарника (получен 0)"; fi
 if grep -q "бинарник не найден" "$R5/e.log"; then ok "сообщение об ошибке есть"; else bad "сообщение об ошибке отсутствует"; fi
 
+echo "=== 6. Dry-run печатает внутреннюю команду с bash -c и pipefail ==="
+has "$R/d1.log" 'bash -c' "в dry-run есть bash -c"
+has "$R/d1.log" 'set -o pipefail' "в dry-run есть set -o pipefail"
+has "$R/d1.log" 'timeout -k 5 20' "внутренняя команда содержит timeout -k 5 20"
+
+echo "=== 7. Статическая проверка кода возврата (без root/su) ==="
+if grep -q 'PIPESTATUS\[0\]' "$RUN"; then bad "нет PIPESTATUS[0] в run-daemon.sh"; else ok "PIPESTATUS[0] не используется"; fi
+if grep -q 'PIPESTATUS\[1\]' "$RUN"; then ok "используется PIPESTATUS[1] (код su)"; else bad "нет PIPESTATUS[1]"; fi
+if grep -q 'pipefail' "$RUN"; then ok "внутренний пайп под pipefail"; else bad "нет pipefail"; fi
+out="$(bash -c 'false | tee /dev/null; echo ${PIPESTATUS[0]}')"
+chk "репро PIPESTATUS[0] = код первой команды" "$out" "1"
+out2="$(bash -c 'set -o pipefail; false | tee /dev/null; echo $?')"
+chk "репро pipefail даёт код левой команды" "$out2" "1"
+
+echo "=== 8. tail не используется ==="
+if grep -qE '\btail\b' "$RUN"; then bad "tail не используется в run-daemon.sh"; else ok "tail не используется в run-daemon.sh"; fi
+
+echo "=== 9. Хвост лога без tail ==="
+R9="$(mkroot)"
+printf 'l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n' > "$R9/log"
+# Извлекаем функцию log_tail из скрипта и вызываем её локально.
+sed -n '/^log_tail() {/,/^}/p' "$RUN" > "$R9/lt.sh"
+. "$R9/lt.sh"
+got="$(log_tail 3 "$R9/log" | tr '\n' ' ')"
+chk "log_tail 3 возвращает последние 3 строки" "$got" "l10 l11 l12 "
+got_all="$(log_tail 20 "$R9/log" | wc -l)"
+chk "log_tail при n>строк возвращает все строки" "$got_all" "12"
+: > "$R9/empty"
+has "$( { log_tail 5 "$R9/empty"; } 2>&1 )" "лог .* пустой" "пустой лог опознан"
+m="$( { log_tail 5 "$R9/nope"; } 2>&1 )"
+has "$m" "лога .* нет" "отсутствующий лог опознан"
+
 echo "=== Итог ==="
 echo "PASS: $PASS, FAIL: $FAIL"
 [ "$FAIL" = 0 ] || exit 1
